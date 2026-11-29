@@ -2,20 +2,19 @@ package emulator
 
 import (
 	"bytes"
+	myAudio "chip8/internal/audio"
 	"chip8/internal/cpu"
 	"chip8/internal/display"
 	"chip8/internal/keyboard"
+	"chip8/internal/rom"
 	"fmt"
 	"image"
 	"io/fs"
 	"log"
 	"log/slog"
+	"path/filepath"
+	"strings"
 	"sync"
-
-	myAudio "chip8/internal/audio"
-
-	cpuImpl "chip8/internal/cpu"
-	"chip8/internal/rom"
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/audio"
@@ -25,11 +24,10 @@ import (
 )
 
 type Game struct {
-	CPU          *cpu.CPU
-	EmuDisplay   *display.Display
-	DebugDisplay *display.Display
-	beepPlayer   *audio.Player
-	beepStream   *myAudio.Beep
+	CPU        *cpu.CPU
+	EmuDisplay *display.Display
+	beepPlayer *audio.Player
+	beepStream *myAudio.Beep
 
 	cyclesPerFrame int
 	debugFace      text.Face
@@ -43,6 +41,7 @@ type Game struct {
 	pendingROM  []byte
 	loadingROM  bool
 	romLoadErr  error
+	romErrMsg   string
 
 	// UI elements
 	debugToggleBtn  *Button
@@ -50,12 +49,16 @@ type Game struct {
 	cpuTypeSelector *CPUTypeSelector
 }
 
-func NewGame(cpu *cpu.CPU, display *display.Display, beepStream *myAudio.Beep, beepPlayer *audio.Player, cyclesPerFrame int, rom *rom.ROM) *Game {
+func NewGame(c *cpu.CPU, disp *display.Display, beepStream *myAudio.Beep, beepPlayer *audio.Player, cyclesPerFrame int, r *rom.ROM) *Game {
 	if cyclesPerFrame <= 0 {
 		cyclesPerFrame = 12 // Default value if not provided or invalid
 	}
-	if cpu == nil {
-		cpu = cpuImpl.NewCPU(cpuImpl.XOChip, display) // Default to XOChip if not provided
+	if c == nil {
+		c = cpu.NewCPU(cpu.XOChip, beepStream, disp.SetColor) // Default to XOChip if not provided
+	}
+	var romData []byte
+	if r != nil {
+		romData = r.Data
 	}
 	src, err := text.NewGoTextFaceSource(bytes.NewReader(goregular.TTF))
 	if err != nil {
@@ -68,15 +71,15 @@ func NewGame(cpu *cpu.CPU, display *display.Display, beepStream *myAudio.Beep, b
 	m := Face.Metrics()
 	lineHeight := m.HAscent + m.HDescent + m.HLineGap
 	g := &Game{
-		CPU:            cpu,
-		EmuDisplay:     display,
+		CPU:            c,
+		EmuDisplay:     disp,
 		beepStream:     beepStream,
 		beepPlayer:     beepPlayer,
 		cyclesPerFrame: cyclesPerFrame,
 		debugFace:      Face,
 		lineHeight:     lineHeight,
-		currentROM:     rom.Data,
-		isRomLoaded:    len(rom.Data) > 0,
+		currentROM:     romData,
+		isRomLoaded:    len(romData) > 0,
 	}
 
 	g.debugToggleBtn = &Button{
@@ -94,16 +97,24 @@ func NewGame(cpu *cpu.CPU, display *display.Display, beepStream *myAudio.Beep, b
 			g.OnLoadROMClick()
 		},
 	}
-	quirks, names := cpuImpl.GetAvailableQuirks()
+	quirks, names := cpu.GetAvailableQuirks()
 	g.cpuTypeSelector = NewCPUTypeSelector(
 		quirks,
 		names,
-		func(t cpuImpl.Quirks) {
+		c.Quirks,
+		func(t cpu.Quirks) {
 			g.switchCPUType(t)
 		},
 	)
-	slog.Debug("Game initialized", "cyclesPerFrame", cyclesPerFrame, "quirks", cpu.Quirks, "romSize", len(rom.Data), "currentROM", len(g.currentROM))
+	slog.Debug("Game initialized", "cyclesPerFrame", cyclesPerFrame, "quirks", c.Quirks, "romSize", len(romData), "currentROM", len(g.currentROM))
 	return g
+}
+
+func (g *Game) queueROM(data []byte, err error) {
+	g.romMu.Lock()
+	g.pendingROM = data
+	g.romLoadErr = err
+	g.romMu.Unlock()
 }
 
 func (g *Game) Update() error {
@@ -129,7 +140,7 @@ func (g *Game) Update() error {
 	}
 
 	g.romMu.Lock()
-	rom := g.pendingROM
+	romData := g.pendingROM
 	g.pendingROM = nil
 	err := g.romLoadErr
 	g.romLoadErr = nil
@@ -137,30 +148,43 @@ func (g *Game) Update() error {
 
 	if err != nil {
 		slog.Error("ROM load error", "error", err)
+		g.romErrMsg = err.Error()
 	}
 
-	if rom != nil {
-		g.currentROM = rom
-		g.loadROM(rom)
+	if romData != nil {
+		g.loadROM(romData)
 	}
 	if g.isRomLoaded {
-		for i := 0; i < g.cyclesPerFrame; i++ {
-			if err := g.CPU.Cycle(); err != nil {
-				return err
+		if g.CPU.Debug.Step {
+			if inpututil.IsKeyJustPressed(ebiten.KeyF10) {
+				if err := g.CPU.Cycle(); err != nil {
+					return err
+				}
+				g.CPU.TickTimers()
 			}
-		}
-		g.CPU.TickTimers()
-
-		if g.CPU.SoundTimer > 0 {
-			g.beepStream.Activate()
 		} else {
-			g.beepStream.Deactivate()
+			for i := 0; i < g.cyclesPerFrame; i++ {
+				if err := g.CPU.Cycle(); err != nil {
+					return err
+				}
+			}
+			g.CPU.TickTimers()
+		}
+
+		if g.beepStream != nil {
+			if g.CPU.SoundTimer > 0 {
+				g.beepStream.Activate()
+			} else {
+				g.beepStream.Deactivate()
+			}
 		}
 
 		if g.CPU.DrawFlag {
 			g.EmuDisplay.UpdateFromMemory(g.CPU.Display[:], g.CPU.Display2[:], g.CPU.HighRes)
 			g.CPU.DrawFlag = false
 		}
+	} else if g.beepStream != nil {
+		g.beepStream.Deactivate()
 	}
 	keys := keyboard.PollKeys()
 	g.CPU.SetKeys(keys)
@@ -204,6 +228,11 @@ func (g *Game) Draw(screen *ebiten.Image) {
 		)
 	}
 
+	if g.romErrMsg != "" {
+		tw, _ := text.Measure(g.romErrMsg, g.debugFace, g.lineHeight)
+		drawTextBox(screen, g.romErrMsg, g.debugFace, g.lineHeight, (float64(sw)-tw)/2, 16, false)
+	}
+
 	if g.showDebug {
 		g.drawDebugOverlay(screen, sw, sh)
 	}
@@ -218,24 +247,68 @@ func (g *Game) Draw(screen *ebiten.Image) {
 	g.cpuTypeSelector.Draw(screen, g.debugFace, hovered)
 }
 
+func isROMExtension(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".ch8", ".c8", ".bin":
+		return true
+	default:
+		return false
+	}
+}
+
 func (g *Game) loadROMFromFS(files fs.FS) {
-	slog.Debug("Loading ROM from dropped files", "fs_type", fmt.Sprintf("%T", files))
-
-	err := fs.WalkDir(files, ".", func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			slog.Error("walk error", "error", err)
-			return err
-		}
-
-		slog.Debug("ENTRY", "path", path, "isDir", d.IsDir())
-
-		return nil
-	})
-
-	slog.Debug("walk finished", "error", err)
 	defer func() {
 		g.romMu.Lock()
 		g.loadingROM = false
 		g.romMu.Unlock()
 	}()
+
+	var preferredPath string
+	var fallbackPath string
+
+	err := fs.WalkDir(files, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if isROMExtension(path) && preferredPath == "" {
+			preferredPath = path
+			return fs.SkipAll
+		}
+		if fallbackPath == "" {
+			fallbackPath = path
+		}
+		return nil
+	})
+	if err != nil {
+		g.queueROM(nil, fmt.Errorf("failed to inspect dropped files: %w", err))
+		return
+	}
+
+	chosenPath := preferredPath
+	if chosenPath == "" {
+		chosenPath = fallbackPath
+	}
+	if chosenPath == "" {
+		g.queueROM(nil, fmt.Errorf("no ROM file found"))
+		return
+	}
+
+	data, err := fs.ReadFile(files, chosenPath)
+	if err != nil {
+		g.queueROM(nil, fmt.Errorf("failed to read dropped ROM: %w", err))
+		return
+	}
+	if len(data) == 0 {
+		g.queueROM(nil, fmt.Errorf("dropped ROM file is empty"))
+		return
+	}
+	if len(data) > maxROMSize {
+		g.queueROM(nil, fmt.Errorf("dropped ROM too large (%d bytes, max %d)", len(data), maxROMSize))
+		return
+	}
+
+	g.queueROM(data, nil)
 }

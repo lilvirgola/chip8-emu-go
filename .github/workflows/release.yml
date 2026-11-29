@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -16,44 +17,30 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.26"
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@main
 
-      - name: Download dependencies
-        run: |
-            sudo apt-get update
-            sudo apt-get install -y \
-            libc6-dev \
-            libgl1-mesa-dev \
-            libxcursor-dev \
-            libxi-dev \
-            libxinerama-dev \
-            libxrandr-dev \
-            libxxf86vm-dev \
-            libasound2-dev \
-            pkg-config
-      - name: Build and copy Chip-8 binary for linux x86_64
-        run: |
-          mkdir -p dist
-          GOOS=linux GOARCH=amd64 go build -o dist/chip8_linux_x86 cmd/chip8/main.go
-          
-      - name: Build and copy Chip-8 binary for windows x86_64
-        run: |
-          mkdir -p dist
-          GOOS=windows GOARCH=amd64 go build -o dist/chip8_windows_x86.exe cmd/chip8/main.go
+      - name: Setup Nix cache
+        uses: DeterminateSystems/magic-nix-cache-action@main
 
-      - name: Build copy and zip Chip-8 binary for wasm
+      - name: Build targets with Nix
         run: |
-          mkdir -p dist
-          GOOS=js GOARCH=wasm go build -o dist/game.wasm cmd/chip8/main.go
-          cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" dist/wasm_exec.js
-          cp web/index.html dist/index.html
-          zip -j dist/chip8_wasm.zip dist/game.wasm dist/wasm_exec.js
-        
+          nix build .#default -o out-linux
+          nix build .#windows -o out-windows
+          nix build .#wasm -o out-wasm
+
+      - name: Package release assets
+        run: |
+          mkdir -p release-assets
+          cp -L out-linux/bin/chip8 release-assets/chip8_linux_amd64
+          cp -L out-windows/bin/chip8.exe release-assets/chip8_windows_amd64.exe
+          zip -j release-assets/chip8_wasm.zip \
+            out-wasm/index.html \
+            out-wasm/wasm_exec.js \
+            out-wasm/game.wasm.gz
 
       - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*
+          files: release-assets/*

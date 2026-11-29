@@ -119,9 +119,21 @@ func (d *Display) DrawScaled(dst *ebiten.Image, opts *ebiten.DrawImageOptions) {
 	screen.DrawImage(d.img, opts)
 }
 
+func (d *Display) SetColor(index byte, rgb [3]byte) {
+	if int(index) < len(d.Colors) {
+		d.Colors[index] = rgb
+	}
+}
+
 func (d *Display) Clear() {
 	for i := range d.Plane0 {
 		d.Plane0[i] = false
 		d.Plane1[i] = false
 	}
+}
+
+func (d *Display) Reset() {
+	d.Clear()
+	d.HighRes = false
+	d.setResolution(loResW, loResH)
 }

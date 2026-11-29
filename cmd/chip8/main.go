@@ -108,7 +108,9 @@ func run(cmd *cobra.Command, args []string) error {
 		}
 		quirks = cfg.ToQuirks()
 		displayColors = &cfg
-		cyclesPerFrm = cfg.TickRate / ebitenTPS // convert instructions/sec to instructions/frame
+		if cfg.TickRate > 0 {
+			cyclesPerFrm = max(1, (cfg.TickRate+ebitenTPS/2)/ebitenTPS) // convert instructions/sec to instructions/frame
+		}
 	}
 
 	// Apply explicit overrides only if the flag was actually passed on the CLI
@@ -148,21 +150,26 @@ func run(cmd *cobra.Command, args []string) error {
 
 	audioContext := audio.NewContext(44100)
 
-	player, _ := audioContext.NewPlayer(beep)
-	player.SetBufferSize(50 * time.Millisecond)
-	player.SetVolume(0.5)
-	player.Play()
+	player, err := audioContext.NewPlayer(beep)
+	if err != nil {
+		slog.Warn("audio player unavailable", "error", err)
+		player = nil
+	} else {
+		player.SetBufferSize(50 * time.Millisecond)
+		player.SetVolume(0.5)
+		player.Play()
+	}
 	displ := display.NewDisplay()
 	if displayColors != nil {
 		displ.Colors = [4][3]byte{
-			{displayColors.Background.R, displayColors.Background.G, displayColors.Background.B},
 			{displayColors.Plane0.R, displayColors.Plane0.G, displayColors.Plane0.B},
 			{displayColors.Plane1.R, displayColors.Plane1.G, displayColors.Plane1.B},
 			{displayColors.Plane2.R, displayColors.Plane2.G, displayColors.Plane2.B},
+			{displayColors.Plane3.R, displayColors.Plane3.G, displayColors.Plane3.B},
 		}
 	}
 
-	c := cpu.NewCPU(quirks, displ)
+	c := cpu.NewCPU(quirks, beep, displ.SetColor)
 	c.Debug.Enabled = debugFlag
 	c.Debug.Step = stepFlag && debugFlag // step only makes sense with debug on
 

@@ -1,9 +1,10 @@
-//go:build !js
+//go:build !(js && wasm)
 
 package emulator
 
 import (
-	"log/slog"
+	"errors"
+	"fmt"
 	"os"
 
 	"github.com/sqweek/dialog"
@@ -14,14 +15,37 @@ func openROMDialog() (string, error) {
 }
 
 func (g *Game) OnLoadROMClick() {
-	path, err := openROMDialog()
-	if err != nil || path == "" {
-		return // User canceled or error occurred
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		slog.Error("Failed to read ROM file", "path", path, "error", err)
+	g.romMu.Lock()
+	if g.loadingROM {
+		g.romMu.Unlock()
 		return
 	}
-	g.loadROM(data)
+	g.loadingROM = true
+	g.romMu.Unlock()
+
+	go func() {
+		defer func() {
+			g.romMu.Lock()
+			g.loadingROM = false
+			g.romMu.Unlock()
+		}()
+
+		path, err := openROMDialog()
+		if err != nil {
+			if errors.Is(err, dialog.ErrCancelled) {
+				return
+			}
+			g.queueROM(nil, fmt.Errorf("file dialog error: %w", err))
+			return
+		}
+		if path == "" {
+			return
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			g.queueROM(nil, fmt.Errorf("failed to read ROM file: %w", err))
+			return
+		}
+		g.queueROM(data, nil)
+	}()
 }

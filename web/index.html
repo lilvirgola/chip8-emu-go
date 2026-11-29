@@ -4,52 +4,322 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <title>CHIP-8 Emulator</title>
-    <script src="https://cdn.tailwindcss.com"></script>
     <style>
+        *, *::before, *::after {
+            box-sizing: border-box;
+        }
+
         html, body {
             margin: 0;
             padding: 0;
             width: 100%;
             height: 100%;
             overflow: hidden;
+            background: #171717;
+            color: #e5e5e5;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        }
+
+        #loading {
+            position: fixed;
+            inset: 0;
+            z-index: 10;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+            background: #171717;
+            padding: 24px;
+            text-align: center;
+        }
+
+        #loading.hidden,
+        #error.hidden,
+        #help-panel.hidden {
+            display: none;
+        }
+
+        .progress-track {
+            width: min(320px, 80vw);
+            height: 8px;
+            border-radius: 999px;
+            background: #262626;
+            overflow: hidden;
+            border: 1px solid #404040;
+        }
+
+        #progress-bar {
+            width: 0%;
+            height: 100%;
+            background: #e5e5e5;
+            transition: width 120ms linear;
+        }
+
+        #progress-label {
+            font-size: 12px;
+            color: #a3a3a3;
+        }
+
+        #error {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            z-index: 40;
+            padding: 12px 16px;
+            background: #b91c1c;
+            color: #ffffff;
+            font-size: 13px;
+            line-height: 1.4;
+            word-break: break-word;
+        }
+
+        #help-toggle {
+            position: fixed;
+            top: 12px;
+            right: 12px;
+            z-index: 30;
+            width: 32px;
+            height: 32px;
+            border-radius: 6px;
+            border: 1px solid rgba(255, 255, 255, 0.35);
+            background: rgba(38, 38, 38, 0.85);
+            color: #f5f5f5;
+            font-family: inherit;
+            font-size: 15px;
+            font-weight: 700;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        #help-toggle:hover {
+            background: rgba(64, 64, 64, 0.95);
+        }
+
+        #help-panel {
+            position: fixed;
+            top: 52px;
+            right: 12px;
+            z-index: 30;
+            width: min(310px, calc(100vw - 24px));
+            padding: 14px;
+            border-radius: 8px;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            background: rgba(23, 23, 23, 0.94);
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+            font-size: 12px;
+            line-height: 1.5;
+        }
+
+        #help-panel h2 {
+            margin: 0 0 8px 0;
+            font-size: 13px;
+            color: #ffffff;
+        }
+
+        .keymap-grid {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 6px;
+            margin-bottom: 10px;
+        }
+
+        .key-cell {
+            background: #262626;
+            border: 1px solid #404040;
+            border-radius: 4px;
+            padding: 5px 4px;
+            text-align: center;
+        }
+
+        .key-host {
+            display: block;
+            color: #ffffff;
+            font-weight: 700;
+        }
+
+        .key-chip {
+            display: block;
+            font-size: 10px;
+            color: #a3a3a3;
+        }
+
+        .help-notes {
+            margin: 0;
+            padding-left: 16px;
+            color: #d4d4d4;
+        }
+
+        .help-notes li + li {
+            margin-top: 4px;
         }
     </style>
 </head>
-<body class="w-full h-full bg-neutral-900">
-    <div id="loading" class="fixed inset-0 z-10 flex items-center justify-center bg-neutral-900 text-neutral-200 font-mono text-lg">
-        Loading emulator...
+<body>
+    <div id="loading">
+        <div id="loading-title">Loading CHIP-8 emulator...</div>
+        <div class="progress-track" aria-hidden="true">
+            <div id="progress-bar"></div>
+        </div>
+        <div id="progress-label">Downloading WASM...</div>
     </div>
 
-    <div id="error" class="fixed top-0 left-0 w-full z-20 hidden box-border px-4 py-3 bg-red-700 text-white font-mono text-sm"></div>
+    <div id="error" class="hidden" role="alert"></div>
 
-    <canvas id="canvas" class="block w-full h-full"></canvas>
+    <button id="help-toggle" type="button" aria-expanded="false" aria-controls="help-panel" title="Controls &amp; Keymap">?</button>
+    <aside id="help-panel" class="hidden" aria-label="Controls and Keymap">
+        <h2>CHIP-8 Keypad</h2>
+        <div class="keymap-grid">
+            <div class="key-cell"><span class="key-host">1</span><span class="key-chip">1</span></div>
+            <div class="key-cell"><span class="key-host">2</span><span class="key-chip">2</span></div>
+            <div class="key-cell"><span class="key-host">3</span><span class="key-chip">3</span></div>
+            <div class="key-cell"><span class="key-host">4</span><span class="key-chip">C</span></div>
+
+            <div class="key-cell"><span class="key-host">Q</span><span class="key-chip">4</span></div>
+            <div class="key-cell"><span class="key-host">W</span><span class="key-chip">5</span></div>
+            <div class="key-cell"><span class="key-host">E</span><span class="key-chip">6</span></div>
+            <div class="key-cell"><span class="key-host">R</span><span class="key-chip">D</span></div>
+
+            <div class="key-cell"><span class="key-host">A</span><span class="key-chip">7</span></div>
+            <div class="key-cell"><span class="key-host">S</span><span class="key-chip">8</span></div>
+            <div class="key-cell"><span class="key-host">D</span><span class="key-chip">9</span></div>
+            <div class="key-cell"><span class="key-host">F</span><span class="key-chip">E</span></div>
+
+            <div class="key-cell"><span class="key-host">Z</span><span class="key-chip">A</span></div>
+            <div class="key-cell"><span class="key-host">X</span><span class="key-chip">0</span></div>
+            <div class="key-cell"><span class="key-host">C</span><span class="key-chip">B</span></div>
+            <div class="key-cell"><span class="key-host">V</span><span class="key-chip">F</span></div>
+        </div>
+        <ul class="help-notes">
+            <li><strong>Space</strong>: alternate Key 6</li>
+            <li><strong>F9</strong>: toggle debug overlay</li>
+            <li><strong>Load ROM</strong> or drag &amp; drop <code>.ch8</code> / <code>.c8</code> / <code>.bin</code></li>
+        </ul>
+    </aside>
 
     <script src="wasm_exec.js"></script>
     <script>
         window.addEventListener("dragover", (e) => e.preventDefault());
         window.addEventListener("drop", (e) => e.preventDefault());
 
-        function showError(msg) {
-            const el = document.getElementById("error");
-            el.textContent = "Error: " + msg;
-            el.classList.remove("hidden");
-            document.getElementById("loading").classList.add("hidden");
+        const loadingEl = document.getElementById("loading");
+        const errorEl = document.getElementById("error");
+        const progressBar = document.getElementById("progress-bar");
+        const progressLabel = document.getElementById("progress-label");
+        const helpToggle = document.getElementById("help-toggle");
+        const helpPanel = document.getElementById("help-panel");
+
+        helpToggle.addEventListener("click", () => {
+            const open = helpPanel.classList.toggle("hidden") === false;
+            helpToggle.setAttribute("aria-expanded", String(open));
+            helpToggle.blur();
+            if (!open) {
+                const canvas = document.querySelector("canvas");
+                if (canvas) {
+                    canvas.focus();
+                }
+            }
+        });
+
+        function showError(err) {
+            const msg = err && err.message ? err.message : String(err);
+            console.error(err);
+            errorEl.textContent = "Error: " + msg;
+            errorEl.classList.remove("hidden");
+            loadingEl.classList.add("hidden");
+        }
+
+        function updateProgress(loaded, total) {
+            if (total > 0) {
+                const pct = Math.min(100, Math.round((loaded / total) * 100));
+                progressBar.style.width = pct + "%";
+                const mbLoaded = (loaded / (1024 * 1024)).toFixed(2);
+                const mbTotal = (total / (1024 * 1024)).toFixed(2);
+                progressLabel.textContent = mbLoaded + " / " + mbTotal + " MB (" + pct + "%)";
+            } else {
+                const mbLoaded = (loaded / (1024 * 1024)).toFixed(2);
+                progressLabel.textContent = mbLoaded + " MB downloaded...";
+            }
+        }
+
+        async function fetchWasmResponse() {
+            if (typeof DecompressionStream === "function") {
+                const gzResp = await fetch("./game.wasm.gz");
+                if (gzResp.ok) {
+                    return { response: gzResp, gzipped: true };
+                }
+            }
+            const rawResp = await fetch("./game.wasm");
+            if (!rawResp.ok) {
+                throw new Error("Failed to fetch WASM binary (HTTP " + rawResp.status + ")");
+            }
+            return { response: rawResp, gzipped: false };
+        }
+
+        function buildWasmResponse(response, gzipped) {
+            const total = Number(response.headers.get("Content-Length") || 0);
+            let loaded = 0;
+
+            let stream = response.body;
+            if (stream && typeof TransformStream === "function") {
+                stream = stream.pipeThrough(new TransformStream({
+                    transform(chunk, controller) {
+                        loaded += chunk.byteLength;
+                        updateProgress(loaded, total);
+                        controller.enqueue(chunk);
+                    }
+                }));
+            }
+
+            if (gzipped) {
+                if (!stream) {
+                    return response.arrayBuffer().then((buf) => {
+                        const decompressed = new Response(buf).body.pipeThrough(new DecompressionStream("gzip"));
+                        return new Response(decompressed, { headers: { "Content-Type": "application/wasm" } });
+                    });
+                }
+                stream = stream.pipeThrough(new DecompressionStream("gzip"));
+            }
+
+            return Promise.resolve(
+                stream
+                    ? new Response(stream, { headers: { "Content-Type": "application/wasm" } })
+                    : response
+            );
+        }
+
+        async function instantiateWasm(go) {
+            if (typeof WebAssembly.instantiateStreaming === "function") {
+                const { response, gzipped } = await fetchWasmResponse();
+                const wasmResponse = await buildWasmResponse(response, gzipped);
+                progressLabel.textContent = "Initializing WebAssembly...";
+                try {
+                    return await WebAssembly.instantiateStreaming(wasmResponse, go.importObject);
+                } catch (streamErr) {
+                    console.warn("Streaming WASM instantiation failed, falling back to ArrayBuffer:", streamErr);
+                }
+            }
+
+            const { response, gzipped } = await fetchWasmResponse();
+            const wasmResponse = await buildWasmResponse(response, gzipped);
+            progressLabel.textContent = "Initializing WebAssembly...";
+            const bytes = await wasmResponse.arrayBuffer();
+            return await WebAssembly.instantiate(bytes, go.importObject);
         }
 
         if (!window.WebAssembly) {
-            showError("your browser does not support WebAssembly.");
+            showError("Your browser does not support WebAssembly.");
         } else {
             const go = new Go();
-
-            WebAssembly.instantiateStreaming(fetch("game.wasm"), go.importObject)
+            instantiateWasm(go)
                 .then((result) => {
-                    document.getElementById("loading").classList.add("hidden");
-                    go.run(result.instance);
+                    loadingEl.classList.add("hidden");
+                    return go.run(result.instance);
                 })
-                .catch((err) => {
-                    console.error(err);
-                    showError(err.message || String(err));
-                });
+                .catch(showError);
         }
     </script>
 </body>

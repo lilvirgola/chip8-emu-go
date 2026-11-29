@@ -105,7 +105,7 @@ var opcodes = []Opcode{
 	// 0xF000 Family
 	{0xFFFF, 0xF000, opF000, "Set I = long NNNN", "LD I, LONG"},
 	{0xF0FF, 0xF001, opFX01, "Select drawing plane", "PLANE %[2]X"},
-	{0xF0FF, 0xF002, opFX02, "Set audio pattern", "AUDIO"},
+	{0xFFFF, 0xF002, opFX02, "Set audio pattern", "AUDIO"},
 	{0xF0FF, 0xF007, opFX07, "Vx = delay timer", "LD V%[2]X, DT"},
 	{0xF0FF, 0xF00A, opFX0A, "Wait for key press", "LD V%[2]X, K"},
 	{0xF0FF, 0xF015, opFX15, "Set delay timer = Vx", "LD DT, V%[2]X"},
@@ -192,23 +192,32 @@ func op2NNN(c *CPU, opcode uint16) error {
 	return nil
 }
 
+func (c *CPU) skipNextInstruction() {
+	next := uint16(c.Memory[c.PC])<<8 | uint16(c.Memory[c.PC+1])
+	if next == 0xF000 {
+		c.PC += 4
+	} else {
+		c.PC += 2
+	}
+}
+
 func op3XNN(c *CPU, opcode uint16) error {
 	if c.V[getX(opcode)] == getNN(opcode) {
-		c.PC += 2
+		c.skipNextInstruction()
 	}
 	return nil
 }
 
 func op4XNN(c *CPU, opcode uint16) error {
 	if c.V[getX(opcode)] != getNN(opcode) {
-		c.PC += 2
+		c.skipNextInstruction()
 	}
 	return nil
 }
 
 func op5XY0(c *CPU, opcode uint16) error {
 	if c.V[getX(opcode)] == c.V[getY(opcode)] {
-		c.PC += 2
+		c.skipNextInstruction()
 	}
 	return nil
 }
@@ -253,6 +262,9 @@ func op5XY4(c *CPU, opcode uint16) error { // apparently this opcode is only a s
 
 	// Load colors from memory at I
 	for combo := x; combo <= y; combo++ {
+		if combo >= 4 {
+			break
+		}
 		rgb332 := c.Memory[c.I+uint16(combo-x)]
 
 		// Convert RGB332 to RGB888
@@ -266,8 +278,8 @@ func op5XY4(c *CPU, opcode uint16) error { // apparently this opcode is only a s
 		b8 := byte((uint16(b) * 255) / 3)
 
 		// Update the display color for this combo
-		if c.DisplayRef != nil {
-			c.DisplayRef.Colors[combo] = [3]byte{r8, g8, b8}
+		if c.OnPaletteChange != nil {
+			c.OnPaletteChange(byte(combo), [3]byte{r8, g8, b8})
 		}
 	}
 
@@ -316,23 +328,23 @@ func op8XY3(c *CPU, opcode uint16) error {
 func op8XY4(c *CPU, opcode uint16) error {
 	x, y := getX(opcode), getY(opcode)
 	sum := uint16(c.V[x]) + uint16(c.V[y])
+	var carry byte
 	if sum > 0xFF {
-		c.V[0xF] = 1
-	} else {
-		c.V[0xF] = 0
+		carry = 1
 	}
 	c.V[x] = byte(sum)
+	c.V[0xF] = carry
 	return nil
 }
 
 func op8XY5(c *CPU, opcode uint16) error {
 	x, y := getX(opcode), getY(opcode)
+	var notBorrow byte
 	if c.V[x] >= c.V[y] {
-		c.V[0xF] = 1
-	} else {
-		c.V[0xF] = 0
+		notBorrow = 1
 	}
 	c.V[x] -= c.V[y]
+	c.V[0xF] = notBorrow
 	return nil
 }
 
@@ -344,19 +356,20 @@ func op8XY6(c *CPU, opcode uint16) error {
 	} else {
 		tmp = c.V[y]
 	}
-	c.V[0xF] = tmp & 0x1
+	shifted := tmp & 0x1
 	c.V[x] = tmp >> 1
+	c.V[0xF] = shifted
 	return nil
 }
 
 func op8XY7(c *CPU, opcode uint16) error {
 	x, y := getX(opcode), getY(opcode)
+	var notBorrow byte
 	if c.V[y] >= c.V[x] {
-		c.V[0xF] = 1
-	} else {
-		c.V[0xF] = 0
+		notBorrow = 1
 	}
 	c.V[x] = c.V[y] - c.V[x]
+	c.V[0xF] = notBorrow
 	return nil
 }
 
@@ -368,14 +381,15 @@ func op8XYE(c *CPU, opcode uint16) error {
 	} else {
 		tmp = c.V[y]
 	}
-	c.V[0xF] = tmp >> 7
+	shifted := tmp >> 7
 	c.V[x] = tmp << 1
+	c.V[0xF] = shifted
 	return nil
 }
 
 func op9XY0(c *CPU, opcode uint16) error {
 	if c.V[getX(opcode)] != c.V[getY(opcode)] {
-		c.PC += 2
+		c.skipNextInstruction()
 	}
 	return nil
 }
@@ -418,21 +432,11 @@ func opDXYN(c *CPU, opcode uint16) error {
 	height := int(n)
 	spriteWidth := 8
 	is16x16 := false
-	isLowRes16x16 := false
 
 	if n == 0 {
-		if c.HighRes {
-			// High-res mode: 16x16 sprite at actual size
-			height = 16
-			spriteWidth = 16
-			is16x16 = true
-		} else {
-			// Low-res mode: 16x16 sprite data, but drawn as 8x16 with pixel doubling
-			height = 16
-			spriteWidth = 16
-			is16x16 = true
-			isLowRes16x16 = true
-		}
+		height = 16
+		spriteWidth = 16
+		is16x16 = true
 	}
 
 	memPtr := c.I
@@ -456,66 +460,29 @@ func opDXYN(c *CPU, opcode uint16) error {
 				spriteRow = uint16(c.Memory[memPtr+uint16(row)])
 			}
 
-			if isLowRes16x16 {
-				// Low-res 16x16: draw as 8x16 with pixel doubling
-				// Each 2x2 block of bits becomes 1 pixel, then doubled
-				for col := 0; col < 8; col++ {
-					// Sample 2x2 block from the 16-bit sprite row
-					bit00 := (spriteRow >> (15 - col*2)) & 1
-					bit01 := (spriteRow >> (14 - col*2)) & 1
-					bit10 := (spriteRow >> (15 - col*2)) & 1
-					bit11 := (spriteRow >> (14 - col*2)) & 1
-
-					// Average the 2x2 block (if any bit is set, draw the pixel)
-					pixel := bit00 | bit01 | bit10 | bit11
-					if pixel == 0 {
-						continue
-					}
-
-					// Draw doubled pixel (2x2 on screen)
-					for dy := 0; dy < 2; dy++ {
-						for dx := 0; dx < 2; dx++ {
-							screenX := xPos + col*2 + dx
-							screenY := yPos + row*2 + dy
-
-							if !c.Quirks.Wrapping {
-								if screenX >= w || screenY >= h {
-									continue
-								}
-							}
-
-							screenX = screenX % w
-							screenY = screenY % h
-							index := screenY*128 + screenX
-
-							if p.buf[index] {
-								c.V[0xF] = 1
-							}
-							p.buf[index] = !p.buf[index]
-						}
-					}
-				}
-			} else {
-				// Normal drawing (8xN or 16x16 in high-res)
-				if !c.Quirks.Wrapping && yPos+row >= h {
-					break
-				}
-				for col := 0; col < spriteWidth; col++ {
-					if spriteRow&(1<<(spriteWidth-1-col)) == 0 {
-						continue
-					}
-					if !c.Quirks.Wrapping && xPos+col >= w {
-						continue
-					}
-					xCoord := (xPos + col) % w
-					yCoord := (yPos + row) % h
-					index := yCoord*128 + xCoord
-					if p.buf[index] {
-						c.V[0xF] = 1
-					}
-					p.buf[index] = !p.buf[index]
-				}
+			if !c.Quirks.Wrapping && yPos+row >= h {
+				break
 			}
+			for col := 0; col < spriteWidth; col++ {
+				if spriteRow&(1<<(spriteWidth-1-col)) == 0 {
+					continue
+				}
+				if !c.Quirks.Wrapping && xPos+col >= w {
+					continue
+				}
+				xCoord := (xPos + col) % w
+				yCoord := (yPos + row) % h
+				index := yCoord*128 + xCoord
+				if p.buf[index] {
+					c.V[0xF] = 1
+				}
+				p.buf[index] = !p.buf[index]
+			}
+		}
+		if is16x16 {
+			memPtr += uint16(height * 2)
+		} else {
+			memPtr += uint16(height)
 		}
 	}
 	c.DrawFlag = true
@@ -526,15 +493,15 @@ func opDXYN(c *CPU, opcode uint16) error {
 }
 
 func opEX9E(c *CPU, opcode uint16) error {
-	if c.Keys[c.V[getX(opcode)]] {
-		c.PC += 2
+	if c.Keys[c.V[getX(opcode)]&0x0F] {
+		c.skipNextInstruction()
 	}
 	return nil
 }
 
 func opEXA1(c *CPU, opcode uint16) error {
-	if !c.Keys[c.V[getX(opcode)]] {
-		c.PC += 2
+	if !c.Keys[c.V[getX(opcode)]&0x0F] {
+		c.skipNextInstruction()
 	}
 	return nil
 }
@@ -551,7 +518,9 @@ func opFX01(c *CPU, opcode uint16) error {
 }
 
 func opFX02(c *CPU, opcode uint16) error {
-	copy(c.AudioPattern[:], c.Memory[c.I:c.I+16])
+	for i := uint16(0); i < 16; i++ {
+		c.AudioPattern[i] = c.Memory[c.I+i]
+	}
 	if c.Beep != nil {
 		c.Beep.SetPattern(c.AudioPattern)
 	}
@@ -564,17 +533,25 @@ func opFX07(c *CPU, opcode uint16) error {
 }
 
 func opFX0A(c *CPU, opcode uint16) error {
-	pressed := false
-	for i := byte(0); i < 16; i++ {
-		if c.Keys[i] {
-			c.V[getX(opcode)] = i
-			pressed = true
-			break
+	if !c.waitingKeyRelease {
+		for i := byte(0); i < 16; i++ {
+			if c.Keys[i] {
+				c.pressedKey = i
+				c.waitingKeyRelease = true
+				break
+			}
 		}
-	}
-	if !pressed {
 		c.PC -= 2
+		return nil
 	}
+
+	if c.Keys[c.pressedKey] {
+		c.PC -= 2
+		return nil
+	}
+
+	c.V[getX(opcode)] = c.pressedKey
+	c.waitingKeyRelease = false
 	return nil
 }
 
@@ -594,12 +571,12 @@ func opFX1E(c *CPU, opcode uint16) error {
 }
 
 func opFX29(c *CPU, opcode uint16) error {
-	c.I = uint16(c.V[getX(opcode)]) * 5
+	c.I = 0x50 + uint16(c.V[getX(opcode)]&0x0F)*5
 	return nil
 }
 
 func opFX30(c *CPU, opcode uint16) error {
-	c.I = 0xA0 + uint16(c.V[getX(opcode)])*10
+	c.I = 0xA0 + uint16(c.V[getX(opcode)]&0x0F)*10
 	return nil
 }
 

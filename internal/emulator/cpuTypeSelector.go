@@ -6,7 +6,6 @@ import (
 	"log/slog"
 
 	"chip8/internal/cpu"
-	cpuImpl "chip8/internal/cpu"
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
@@ -22,10 +21,18 @@ type CPUTypeSelector struct {
 	OnChange func(cpu.Quirks)
 }
 
-func NewCPUTypeSelector(types []cpu.Quirks, names []string, onChange func(cpu.Quirks)) *CPUTypeSelector {
+func NewCPUTypeSelector(types []cpu.Quirks, names []string, initial cpu.Quirks, onChange func(cpu.Quirks)) *CPUTypeSelector {
+	current := 0
+	for i, t := range types {
+		if t == initial {
+			current = i
+			break
+		}
+	}
 	return &CPUTypeSelector{
 		Types:    types,
 		Names:    names,
+		current:  current,
 		OnChange: onChange,
 	}
 }
@@ -67,18 +74,26 @@ func (s *CPUTypeSelector) Draw(dst *ebiten.Image, face text.Face, hovered bool) 
 	text.Draw(dst, label, face, op)
 }
 
-func (g *Game) switchCPUType(t cpuImpl.Quirks) {
+func (g *Game) switchCPUType(t cpu.Quirks) {
 	g.rebuildCPU(t)
 	slog.Debug("CPU type switched", "quirks", t)
 }
 
-func (g *Game) rebuildCPU(t cpuImpl.Quirks) {
-	newCPU := cpuImpl.NewCPU(t, g.EmuDisplay)
-	if g.currentROM != nil {
+func (g *Game) rebuildCPU(t cpu.Quirks) {
+	if g.beepStream != nil {
+		g.beepStream.Reset()
+	}
+	g.EmuDisplay.Reset()
+
+	newCPU := cpu.NewCPU(t, g.beepStream, g.EmuDisplay.SetColor)
+	if g.CPU != nil {
+		newCPU.Debug.Enabled = g.CPU.Debug.Enabled
+		newCPU.Debug.Step = g.CPU.Debug.Step
+	}
+	if len(g.currentROM) > 0 {
 		newCPU.LoadROM(g.currentROM)
 	}
 	g.CPU = newCPU
-	g.EmuDisplay.Clear()
 	g.CPU.DrawFlag = false
 	g.showDebug = false
 	slog.Debug("CPU rebuilt", "quirks", t, "romSize", len(g.currentROM))

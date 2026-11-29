@@ -47,16 +47,13 @@ func (b *Beep) SetPitch(pitch byte) {
 }
 
 func (b *Beep) playbackRate() float64 {
-	playbackRate := 4000.0 * math.Pow(2, (float64(b.pitch)-64.0)/48.0)
-	slog.Debug("Beep playback rate calculated", "pitch", b.pitch, "rate", playbackRate)
-	return playbackRate
+	return 4000.0 * math.Pow(2, (float64(b.pitch)-64.0)/48.0)
 }
 
 func (b *Beep) Read(out []byte) (int, error) {
 	// Ebiten expects 16-bit stereo PCM (4 bytes per frame)
 	frames := len(out) / 4
 	if frames == 0 {
-		slog.Debug("Beep Read called with empty output buffer")
 		return 0, nil
 	}
 
@@ -65,7 +62,6 @@ func (b *Beep) Read(out []byte) (int, error) {
 		for i := range out {
 			out[i] = 0
 		}
-		slog.Debug("Beep is inactive, outputting silence")
 		return len(out), nil
 	}
 
@@ -102,7 +98,6 @@ func (b *Beep) Read(out []byte) (int, error) {
 		b.mu.Lock()
 		b.acc = acc
 		b.mu.Unlock()
-		slog.Debug("Beep is active, outputting fallback square wave")
 		return len(out), nil
 	}
 
@@ -138,21 +133,28 @@ func (b *Beep) Read(out []byte) (int, error) {
 	b.phase = phase
 	b.acc = acc // Save acc just in case :)
 	b.mu.Unlock()
-	slog.Debug("Beep is active, outputting XO-CHIP pattern", "pattern", pattern, "phase", phase)
 	return len(out), nil
 }
 
 func (b *Beep) Err() error {
-	slog.Debug("Beep Err called, returning nil")
 	return nil
 }
 
 func (b *Beep) Activate() {
-	slog.Debug("Beep activated")
 	b.active.Store(true)
 }
 
 func (b *Beep) Deactivate() {
-	slog.Debug("Beep deactivated")
 	b.active.Store(false)
+}
+
+func (b *Beep) Reset() {
+	b.active.Store(false)
+	b.mu.Lock()
+	b.pattern = [16]byte{}
+	b.hasPattern = false
+	b.pitch = 64
+	b.phase = 0
+	b.acc = 0
+	b.mu.Unlock()
 }
