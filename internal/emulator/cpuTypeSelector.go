@@ -18,23 +18,29 @@ type CPUTypeSelector struct {
 	Types    []cpu.Quirks
 	Names    []string
 	current  int
+	custom   bool
 	OnChange func(cpu.Quirks)
 }
 
 func NewCPUTypeSelector(types []cpu.Quirks, names []string, initial cpu.Quirks, onChange func(cpu.Quirks)) *CPUTypeSelector {
-	current := 0
-	for i, t := range types {
-		if t == initial {
-			current = i
-			break
-		}
-	}
-	return &CPUTypeSelector{
+	s := &CPUTypeSelector{
 		Types:    types,
 		Names:    names,
-		current:  current,
 		OnChange: onChange,
 	}
+	s.SetQuirks(initial)
+	return s
+}
+
+func (s *CPUTypeSelector) SetQuirks(q cpu.Quirks) {
+	for i, t := range s.Types {
+		if t == q {
+			s.current = i
+			s.custom = false
+			return
+		}
+	}
+	s.custom = true
 }
 
 func (s *CPUTypeSelector) Contains(x, y int) bool {
@@ -45,6 +51,7 @@ func (s *CPUTypeSelector) Update() {
 	if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft) {
 		mx, my := ebiten.CursorPosition()
 		if s.Contains(mx, my) {
+			s.custom = false
 			s.current = (s.current + 1) % len(s.Types)
 			s.OnChange(s.Types[s.current])
 		}
@@ -66,6 +73,9 @@ func (s *CPUTypeSelector) Draw(dst *ebiten.Image, face text.Face, hovered bool) 
 		1, color.White, false)
 
 	label := s.Names[s.current]
+	if s.custom {
+		label = "custom"
+	}
 	tw, th := text.Measure(label, face, 0)
 	op := &text.DrawOptions{}
 	cx := float64(s.Rect.Min.X) + (float64(s.Rect.Dx())-tw)/2
@@ -75,8 +85,9 @@ func (s *CPUTypeSelector) Draw(dst *ebiten.Image, face text.Face, hovered bool) 
 }
 
 func (g *Game) switchCPUType(t cpu.Quirks) {
+	g.cyclesPerFrame = cpu.DefaultCyclesPerFrame(t)
 	g.rebuildCPU(t)
-	slog.Debug("CPU type switched", "quirks", t)
+	slog.Debug("CPU type switched", "quirks", t, "cyclesPerFrame", g.cyclesPerFrame)
 }
 
 func (g *Game) rebuildCPU(t cpu.Quirks) {

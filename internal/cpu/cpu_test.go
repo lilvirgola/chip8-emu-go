@@ -222,3 +222,86 @@ func TestMultiPlaneDXYNAndWrappedScroll(t *testing.T) {
 	}
 }
 
+func TestQuirksDisplayWaitAndDefaultCycles(t *testing.T) {
+	if XOChip.DisplayWait {
+		t.Fatal("XOChip.DisplayWait should be false")
+	}
+	if SuperchipModern.DisplayWait {
+		t.Fatal("SuperchipModern.DisplayWait should be false")
+	}
+	if !CosmacVIP.DisplayWait || !SuperchipLegacy.DisplayWait {
+		t.Fatal("CosmacVIP and SuperchipLegacy should keep DisplayWait=true")
+	}
+	if got := DefaultCyclesPerFrame(XOChip); got != 1000 {
+		t.Fatalf("DefaultCyclesPerFrame(XOChip) = %d, want 1000", got)
+	}
+	if got := DefaultCyclesPerFrame(CosmacVIP); got != 12 {
+		t.Fatalf("DefaultCyclesPerFrame(CosmacVIP) = %d, want 12", got)
+	}
+
+	// XO-CHIP allows multiple DXYN draws in the same frame without stalling
+	xo := NewCPU(XOChip, nil, nil)
+	xo.I = 0x300
+	xo.Memory[0x300] = 0x80
+	xo.LoadROM([]byte{0xD0, 0x01, 0xD1, 0x11})
+	if err := xo.Cycle(); err != nil || xo.Stalled {
+		t.Fatalf("first XO-CHIP draw failed/stalled: err=%v stalled=%v", err, xo.Stalled)
+	}
+	if err := xo.Cycle(); err != nil || xo.Stalled {
+		t.Fatalf("second XO-CHIP draw in same frame should not stall: err=%v stalled=%v", err, xo.Stalled)
+	}
+	if xo.PC != 0x204 {
+		t.Fatalf("got PC=%#x, want 0x204", xo.PC)
+	}
+
+	// CosmacVIP stalls on second DXYN until TickTimers
+	vip := NewCPU(CosmacVIP, nil, nil)
+	vip.I = 0x300
+	vip.Memory[0x300] = 0x80
+	vip.LoadROM([]byte{0xD0, 0x01, 0xD1, 0x11})
+	if err := vip.Cycle(); err != nil || vip.Stalled {
+		t.Fatalf("first VIP draw failed/stalled: err=%v stalled=%v", err, vip.Stalled)
+	}
+	if err := vip.Cycle(); err != nil {
+		t.Fatal(err)
+	}
+	if !vip.Stalled || vip.PC != 0x202 {
+		t.Fatalf("second VIP draw should stall at PC=0x202: stalled=%v PC=%#x", vip.Stalled, vip.PC)
+	}
+	vip.TickTimers()
+	if err := vip.Cycle(); err != nil || vip.Stalled || vip.PC != 0x204 {
+		t.Fatalf("after TickTimers VIP should execute draw: err=%v stalled=%v PC=%#x", err, vip.Stalled, vip.PC)
+	}
+}
+
+func TestFastExecuteMatchesTable(t *testing.T) {
+	samples := []uint16{
+		0x00C3, 0x00D2, 0x00E0, 0x00FB, 0x00FC, 0x00FE, 0x00FF,
+		0x1234, 0x2345, 0x3100, 0x4100, 0x5120, 0x5122, 0x5123, 0x5014,
+		0x6142, 0x7101, 0x8120, 0x8121, 0x8122, 0x8123, 0x8124, 0x8125,
+		0x8126, 0x8127, 0x812E, 0x9120, 0xA300, 0xB300, 0xC1FF, 0xD121,
+		0xE19E, 0xE1A1, 0xF000, 0xF301, 0xF002, 0xF107, 0xF115, 0xF118,
+		0xF11E, 0xF129, 0xF130, 0xF133, 0xF13A, 0xF155, 0xF165, 0xF175, 0xF185,
+	}
+
+	for _, op := range samples {
+		if _, ok := lookupOpcode(op); !ok {
+			t.Fatalf("sample %04X missing from opcodes table", op)
+		}
+		c1 := NewCPU(XOChip, nil, nil)
+		c1.I = 0x300
+		c1.PC = 0x202
+		if err := c1.Execute(op); err != nil {
+			t.Fatalf("Execute(%04X) unexpected error: %v", op, err)
+		}
+	}
+
+	c := NewCPU(XOChip, nil, nil)
+	if err := c.Execute(0xFFFF); err == nil {
+		t.Fatal("expected error for unknown opcode 0xFFFF")
+	}
+	if err := c.Execute(0x5129); err == nil {
+		t.Fatal("expected error for unknown opcode 0x5129")
+	}
+}
+

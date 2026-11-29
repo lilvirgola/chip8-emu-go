@@ -2,8 +2,10 @@ package octoconfig
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"image/color"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -65,20 +67,30 @@ func Default() Config {
 }
 
 func Load(path string) (Config, error) {
-	cfg := Default()
-
 	f, err := os.Open(path)
 	if err != nil {
-		return cfg, fmt.Errorf("failed to open octo config: %w", err)
+		return Default(), fmt.Errorf("failed to open octo config: %w", err)
 	}
 	defer f.Close()
+	return Parse(f)
+}
 
-	scanner := bufio.NewScanner(f)
+func ParseBytes(data []byte) (Config, error) {
+	return Parse(bytes.NewReader(data))
+}
+
+func Parse(r io.Reader) (Config, error) {
+	cfg := Default()
+
+	scanner := bufio.NewScanner(r)
 	lineNum := 0
 	for scanner.Scan() {
 		lineNum++
 		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
 			continue
 		}
 
@@ -159,9 +171,17 @@ func (cfg *Config) apply(key, value string) error {
 }
 
 func setBool(dst *bool, raw string) error {
+	if strings.EqualFold(raw, "true") {
+		*dst = true
+		return nil
+	}
+	if strings.EqualFold(raw, "false") {
+		*dst = false
+		return nil
+	}
 	n, err := strconv.Atoi(raw)
 	if err != nil {
-		return fmt.Errorf("expected 0 or 1, got %q: %w", raw, err)
+		return fmt.Errorf("expected 0/1 or true/false, got %q: %w", raw, err)
 	}
 	*dst = n != 0
 	return nil

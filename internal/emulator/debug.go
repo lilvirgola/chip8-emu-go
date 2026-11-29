@@ -11,8 +11,8 @@ func (g *Game) drawDebugOverlay(screen *ebiten.Image, w, h int) {
 	padding := 8.0
 
 	// top-left
-	tl := fmt.Sprintf("FPS: %.1f\nPC: %04X\nI: %04X\nDT: %02X\nST: %02X",
-		ebiten.ActualFPS(), g.CPU.PC, g.CPU.I, g.CPU.DelayTimer, g.CPU.SoundTimer)
+	tl := fmt.Sprintf("FPS: %.1f\nCycles/f: %d\nPC: %04X\nI: %04X\nDT: %02X\nST: %02X",
+		ebiten.ActualFPS(), g.cyclesPerFrame, g.CPU.PC, g.CPU.I, g.CPU.DelayTimer, g.CPU.SoundTimer)
 	drawTextBox(screen, tl, g.debugFace, g.lineHeight, padding, padding, false)
 
 	// top-right

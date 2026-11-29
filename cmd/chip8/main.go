@@ -108,9 +108,11 @@ func run(cmd *cobra.Command, args []string) error {
 		}
 		quirks = cfg.ToQuirks()
 		displayColors = &cfg
-		if cfg.TickRate > 0 {
-			cyclesPerFrm = max(1, (cfg.TickRate+ebitenTPS/2)/ebitenTPS) // convert instructions/sec to instructions/frame
+		if cfg.TickRate > 0 && !cmd.Flags().Changed("cycles") {
+			cyclesPerFrm = cfg.TickRate
 		}
+	} else if !cmd.Flags().Changed("cycles") {
+		cyclesPerFrm = cpu.DefaultCyclesPerFrame(quirks)
 	}
 
 	// Apply explicit overrides only if the flag was actually passed on the CLI

@@ -6,6 +6,7 @@ import (
 	"chip8/internal/cpu"
 	"chip8/internal/display"
 	"chip8/internal/keyboard"
+	"chip8/internal/octoconfig"
 	"chip8/internal/rom"
 	"fmt"
 	"image"
@@ -23,6 +24,8 @@ import (
 	"golang.org/x/image/font/gofont/goregular"
 )
 
+var speedPresets = []int{1, 5, 10, 12, 20, 30, 60, 100, 200, 500, 1000, 2000, 5000, 10000, 20000}
+
 type Game struct {
 	CPU        *cpu.CPU
 	EmuDisplay *display.Display
@@ -34,19 +37,25 @@ type Game struct {
 	lineHeight     float64
 	showDebug      bool
 
-	// rom loading
-	isRomLoaded bool
-	currentROM  []byte
-	romMu       sync.Mutex
-	pendingROM  []byte
-	loadingROM  bool
-	romLoadErr  error
-	romErrMsg   string
+	// rom & config loading
+	isRomLoaded   bool
+	currentROM    []byte
+	romMu         sync.Mutex
+	pendingROM    []byte
+	pendingConfig *octoconfig.Config
+	loadingROM    bool
+	loadingConfig bool
+	romLoadErr    error
+	romErrMsg     string
 
 	// UI elements
 	debugToggleBtn  *Button
 	loadROMBtn      *Button
+	loadConfigBtn   *Button
 	cpuTypeSelector *CPUTypeSelector
+	speedDownBtn    *Button
+	speedLabelBtn   *Button
+	speedUpBtn      *Button
 }
 
 func NewGame(c *cpu.CPU, disp *display.Display, beepStream *myAudio.Beep, beepPlayer *audio.Player, cyclesPerFrame int, r *rom.ROM) *Game {
@@ -83,7 +92,7 @@ func NewGame(c *cpu.CPU, disp *display.Display, beepStream *myAudio.Beep, beepPl
 	}
 
 	g.debugToggleBtn = &Button{
-		Rect:  image.Rect(0, 0, 120, 32),
+		Rect:  image.Rect(0, 0, 100, 32),
 		Label: "Debug",
 		OnClick: func() {
 			g.showDebug = !g.showDebug
@@ -91,12 +100,21 @@ func NewGame(c *cpu.CPU, disp *display.Display, beepStream *myAudio.Beep, beepPl
 	}
 
 	g.loadROMBtn = &Button{
-		Rect:  image.Rect(0, 0, 120, 32),
+		Rect:  image.Rect(0, 0, 124, 32),
 		Label: "Load ROM",
 		OnClick: func() {
 			g.OnLoadROMClick()
 		},
 	}
+
+	g.loadConfigBtn = &Button{
+		Rect:  image.Rect(0, 0, 124, 32),
+		Label: "Octo Cfg",
+		OnClick: func() {
+			g.OnLoadConfigClick()
+		},
+	}
+
 	quirks, names := cpu.GetAvailableQuirks()
 	g.cpuTypeSelector = NewCPUTypeSelector(
 		quirks,
@@ -106,8 +124,65 @@ func NewGame(c *cpu.CPU, disp *display.Display, beepStream *myAudio.Beep, beepPl
 			g.switchCPUType(t)
 		},
 	)
+
+	g.speedDownBtn = &Button{
+		Rect:  image.Rect(0, 0, 36, 32),
+		Label: "-",
+		OnClick: func() {
+			g.stepSpeed(-1)
+		},
+	}
+
+	g.speedLabelBtn = &Button{
+		Rect:  image.Rect(0, 0, 136, 32),
+		Label: fmt.Sprintf("%d cyc/f", g.cyclesPerFrame),
+		OnClick: func() {
+			g.cycleSpeed()
+		},
+	}
+
+	g.speedUpBtn = &Button{
+		Rect:  image.Rect(0, 0, 36, 32),
+		Label: "+",
+		OnClick: func() {
+			g.stepSpeed(1)
+		},
+	}
+
 	slog.Debug("Game initialized", "cyclesPerFrame", cyclesPerFrame, "quirks", c.Quirks, "romSize", len(romData), "currentROM", len(g.currentROM))
 	return g
+}
+
+func (g *Game) stepSpeed(delta int) {
+	if delta > 0 {
+		for _, p := range speedPresets {
+			if p > g.cyclesPerFrame {
+				g.cyclesPerFrame = p
+				return
+			}
+		}
+		g.cyclesPerFrame = speedPresets[len(speedPresets)-1]
+		return
+	}
+	if delta < 0 {
+		for i := len(speedPresets) - 1; i >= 0; i-- {
+			if speedPresets[i] < g.cyclesPerFrame {
+				g.cyclesPerFrame = speedPresets[i]
+				return
+			}
+		}
+		g.cyclesPerFrame = speedPresets[0]
+	}
+}
+
+func (g *Game) cycleSpeed() {
+	for _, p := range speedPresets {
+		if p > g.cyclesPerFrame {
+			g.cyclesPerFrame = p
+			return
+		}
+	}
+	g.cyclesPerFrame = speedPresets[0]
 }
 
 func (g *Game) queueROM(data []byte, err error) {
@@ -117,14 +192,43 @@ func (g *Game) queueROM(data []byte, err error) {
 	g.romMu.Unlock()
 }
 
+func (g *Game) queueConfig(cfg *octoconfig.Config, err error) {
+	g.romMu.Lock()
+	g.pendingConfig = cfg
+	g.romLoadErr = err
+	g.romMu.Unlock()
+}
+
+func (g *Game) applyOctoConfig(cfg octoconfig.Config) {
+	g.EmuDisplay.Colors = [4][3]byte{
+		{cfg.Plane0.R, cfg.Plane0.G, cfg.Plane0.B},
+		{cfg.Plane1.R, cfg.Plane1.G, cfg.Plane1.B},
+		{cfg.Plane2.R, cfg.Plane2.G, cfg.Plane2.B},
+		{cfg.Plane3.R, cfg.Plane3.G, cfg.Plane3.B},
+	}
+	if cfg.TickRate > 0 {
+		g.cyclesPerFrame = cfg.TickRate
+	}
+	quirks := cfg.ToQuirks()
+	g.cpuTypeSelector.SetQuirks(quirks)
+	g.romErrMsg = ""
+	g.rebuildCPU(quirks)
+	slog.Debug("Octo config applied", "cyclesPerFrame", g.cyclesPerFrame, "quirks", quirks)
+}
+
 func (g *Game) Update() error {
 
 	sw, sh := display.WindowSizeW, display.WindowSizeH
 	g.layoutButtons(sw, sh)
 
+	g.speedLabelBtn.Label = fmt.Sprintf("%d cyc/f", g.cyclesPerFrame)
 	g.debugToggleBtn.Update()
 	g.loadROMBtn.Update()
+	g.loadConfigBtn.Update()
 	g.cpuTypeSelector.Update()
+	g.speedDownBtn.Update()
+	g.speedLabelBtn.Update()
+	g.speedUpBtn.Update()
 
 	if inpututil.IsKeyJustPressed(ebiten.KeyF9) {
 		g.showDebug = !g.showDebug
@@ -142,13 +246,19 @@ func (g *Game) Update() error {
 	g.romMu.Lock()
 	romData := g.pendingROM
 	g.pendingROM = nil
+	cfg := g.pendingConfig
+	g.pendingConfig = nil
 	err := g.romLoadErr
 	g.romLoadErr = nil
 	g.romMu.Unlock()
 
 	if err != nil {
-		slog.Error("ROM load error", "error", err)
+		slog.Error("ROM/config load error", "error", err)
 		g.romErrMsg = err.Error()
+	}
+
+	if cfg != nil {
+		g.applyOctoConfig(*cfg)
 	}
 
 	if romData != nil {
@@ -166,6 +276,9 @@ func (g *Game) Update() error {
 			for i := 0; i < g.cyclesPerFrame; i++ {
 				if err := g.CPU.Cycle(); err != nil {
 					return err
+				}
+				if g.CPU.Stalled {
+					break
 				}
 			}
 			g.CPU.TickTimers()
@@ -239,17 +352,27 @@ func (g *Game) Draw(screen *ebiten.Image) {
 
 	// ui elements part
 	mx, my := ebiten.CursorPosition()
-	hovered := g.debugToggleBtn.Contains(mx, my)
-	g.debugToggleBtn.Draw(screen, g.debugFace, hovered)
-	hovered = g.loadROMBtn.Contains(mx, my)
-	g.loadROMBtn.Draw(screen, g.debugFace, hovered)
-	hovered = g.cpuTypeSelector.Contains(mx, my)
-	g.cpuTypeSelector.Draw(screen, g.debugFace, hovered)
+	g.debugToggleBtn.Draw(screen, g.debugFace, g.debugToggleBtn.Contains(mx, my))
+	g.loadROMBtn.Draw(screen, g.debugFace, g.loadROMBtn.Contains(mx, my))
+	g.loadConfigBtn.Draw(screen, g.debugFace, g.loadConfigBtn.Contains(mx, my))
+	g.cpuTypeSelector.Draw(screen, g.debugFace, g.cpuTypeSelector.Contains(mx, my))
+	g.speedDownBtn.Draw(screen, g.debugFace, g.speedDownBtn.Contains(mx, my))
+	g.speedLabelBtn.Draw(screen, g.debugFace, g.speedLabelBtn.Contains(mx, my))
+	g.speedUpBtn.Draw(screen, g.debugFace, g.speedUpBtn.Contains(mx, my))
 }
 
 func isROMExtension(path string) bool {
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".ch8", ".c8", ".bin":
+		return true
+	default:
+		return false
+	}
+}
+
+func isConfigExtension(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".ini", ".rc", ".cfg", ".octo", ".txt":
 		return true
 	default:
 		return false
@@ -263,7 +386,8 @@ func (g *Game) loadROMFromFS(files fs.FS) {
 		g.romMu.Unlock()
 	}()
 
-	var preferredPath string
+	var romPath string
+	var configPath string
 	var fallbackPath string
 
 	err := fs.WalkDir(files, ".", func(path string, d fs.DirEntry, err error) error {
@@ -273,11 +397,12 @@ func (g *Game) loadROMFromFS(files fs.FS) {
 		if d.IsDir() {
 			return nil
 		}
-		if isROMExtension(path) && preferredPath == "" {
-			preferredPath = path
-			return fs.SkipAll
-		}
-		if fallbackPath == "" {
+		switch {
+		case isROMExtension(path) && romPath == "":
+			romPath = path
+		case isConfigExtension(path) && configPath == "":
+			configPath = path
+		case fallbackPath == "":
 			fallbackPath = path
 		}
 		return nil
@@ -287,28 +412,54 @@ func (g *Game) loadROMFromFS(files fs.FS) {
 		return
 	}
 
-	chosenPath := preferredPath
-	if chosenPath == "" {
-		chosenPath = fallbackPath
+	if romPath == "" && configPath == "" {
+		romPath = fallbackPath
 	}
-	if chosenPath == "" {
-		g.queueROM(nil, fmt.Errorf("no ROM file found"))
+	if romPath == "" && configPath == "" {
+		g.queueROM(nil, fmt.Errorf("no ROM or Octo config file found"))
 		return
 	}
 
-	data, err := fs.ReadFile(files, chosenPath)
-	if err != nil {
-		g.queueROM(nil, fmt.Errorf("failed to read dropped ROM: %w", err))
-		return
-	}
-	if len(data) == 0 {
-		g.queueROM(nil, fmt.Errorf("dropped ROM file is empty"))
-		return
-	}
-	if len(data) > maxROMSize {
-		g.queueROM(nil, fmt.Errorf("dropped ROM too large (%d bytes, max %d)", len(data), maxROMSize))
-		return
+	var parsedCfg *octoconfig.Config
+	if configPath != "" {
+		cfgData, err := fs.ReadFile(files, configPath)
+		if err != nil {
+			g.queueConfig(nil, fmt.Errorf("failed to read dropped Octo config: %w", err))
+			return
+		}
+		cfg, err := octoconfig.ParseBytes(cfgData)
+		if err != nil {
+			g.queueConfig(nil, err)
+			return
+		}
+		parsedCfg = &cfg
 	}
 
-	g.queueROM(data, nil)
+	var romData []byte
+	if romPath != "" {
+		data, err := fs.ReadFile(files, romPath)
+		if err != nil {
+			g.queueROM(nil, fmt.Errorf("failed to read dropped ROM: %w", err))
+			return
+		}
+		if len(data) == 0 {
+			g.queueROM(nil, fmt.Errorf("dropped ROM file is empty"))
+			return
+		}
+		if len(data) > maxROMSize {
+			g.queueROM(nil, fmt.Errorf("dropped ROM too large (%d bytes, max %d)", len(data), maxROMSize))
+			return
+		}
+		romData = data
+	}
+
+	g.romMu.Lock()
+	if parsedCfg != nil {
+		g.pendingConfig = parsedCfg
+	}
+	if romData != nil {
+		g.pendingROM = romData
+	}
+	g.romLoadErr = nil
+	g.romMu.Unlock()
 }

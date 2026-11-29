@@ -66,3 +66,23 @@ quirks.vblank = 1
 	}
 }
 
+func TestParseBytesSectionsAndBooleans(t *testing.T) {
+	raw := []byte(`
+[core]
+; semicolon comment
+core.tickrate = 2000
+quirks.shift = true
+quirks.vblank = FALSE
+`)
+	cfg, err := ParseBytes(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TickRate != 2000 {
+		t.Fatalf("got TickRate=%d, want 2000", cfg.TickRate)
+	}
+	if !cfg.QuirkShift || cfg.QuirkVBlank {
+		t.Fatalf("unexpected bool quirk values: shift=%v vblank=%v", cfg.QuirkShift, cfg.QuirkVBlank)
+	}
+}
+

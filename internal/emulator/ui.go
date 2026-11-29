@@ -10,34 +10,38 @@ import (
 )
 
 func (g *Game) layoutButtons(sw, sh int) {
-	btnW, btnH := 180, 32
+	btnH := 32
 	gap := 8
 	margin := 16
 
-	totalW := btnW*3 + gap*2
-	startX := (sw - totalW) / 2
+	widths := []int{100, 124, 124, 190, 36, 136, 36}
+	buttons := []*Button{
+		g.debugToggleBtn,
+		g.loadROMBtn,
+		g.loadConfigBtn,
+		nil, // cpuTypeSelector
+		g.speedDownBtn,
+		g.speedLabelBtn,
+		g.speedUpBtn,
+	}
+
+	totalW := gap * (len(widths) - 1)
+	for _, w := range widths {
+		totalW += w
+	}
+
+	x := (sw - totalW) / 2
 	y := sh - btnH - margin
 
-	g.debugToggleBtn.Rect = image.Rect(
-		startX,
-		y,
-		startX+btnW,
-		y+btnH,
-	)
-
-	g.loadROMBtn.Rect = image.Rect(
-		startX+btnW+gap,
-		y,
-		startX+btnW*2+gap,
-		y+btnH,
-	)
-
-	g.cpuTypeSelector.Rect = image.Rect(
-		startX+btnW*2+gap*2,
-		y,
-		startX+btnW*3+gap*2,
-		y+btnH,
-	)
+	for i, w := range widths {
+		rect := image.Rect(x, y, x+w, y+btnH)
+		if buttons[i] != nil {
+			buttons[i].Rect = rect
+		} else {
+			g.cpuTypeSelector.Rect = rect
+		}
+		x += w + gap
+	}
 }
 
 func drawTextBox(dst *ebiten.Image, s string, face text.Face, lineHeight, x, y float64, alignRight bool) {

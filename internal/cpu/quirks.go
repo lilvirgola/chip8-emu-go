@@ -49,7 +49,7 @@ var SuperchipModern = Quirks{
 	ShiftSetVX:  true,
 	IncrementI:  false,
 	Wrapping:    false, // clips instead of wraps
-	DisplayWait: true,
+	DisplayWait: false,
 	Jumping:     true,
 	HalfScroll:  false,
 }
@@ -60,9 +60,22 @@ var XOChip = Quirks{
 	ShiftSetVX:  false,
 	IncrementI:  true,
 	Wrapping:    true, // wraps instead of clipping
-	DisplayWait: true,
+	DisplayWait: false,
 	Jumping:     false,
 	HalfScroll:  false,
+}
+
+func DefaultCyclesPerFrame(q Quirks) int {
+	switch {
+	case q.IsXOChip():
+		return 1000
+	case q.IsSuperchip():
+		return 30
+	case q.IsChip48():
+		return 20
+	default:
+		return 12
+	}
 }
 
 var DefaultQuirks = CosmacVIP

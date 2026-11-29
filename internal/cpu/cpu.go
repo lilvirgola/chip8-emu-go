@@ -25,6 +25,7 @@ type CPU struct {
 	Quirks            Quirks        // Quirks for specific CHIP-8 implementations
 	Debug             Debug         // Debugging information
 	WaitingForFrame   bool          // set after a draw when DisplayWait quirk is on
+	Stalled           bool          // true if the last cycle stalled waiting for vblank or key release
 	Beep              *myAudio.Beep // Audio interface for beep sound
 	Flags             [16]byte      // RPL user flags (SCHIP/XO-CHIP extension)
 	OnPaletteChange   func(index byte, rgb [3]byte)
@@ -47,14 +48,16 @@ func NewCPU(quirks Quirks, beep *myAudio.Beep, onPaletteChange func(index byte, 
 }
 
 func (c *CPU) Cycle() error { // emulates a single cycle of the CPU (fetch, decode, execute)
+	c.Stalled = false
 	opcode := c.Fetch()
 	c.Opcode = opcode // store the last executed opcode for debugging
 
-	op, err := c.DecodeAndExecute(opcode)
+	err := c.Execute(opcode)
 
 	c.Debug.Cycle++
 
 	if c.Debug.Enabled {
+		op, _ := lookupOpcode(opcode)
 		slog.Debug("CPU cycle executed", "cycle", c.Debug.Cycle, "pc", c.PC-2, "opcode", opcode, "instruction", op.FormatASM(opcode), "i", c.I, "v0", c.V[0], "v1", c.V[1], "v2", c.V[2], "description", op.description)
 	}
 

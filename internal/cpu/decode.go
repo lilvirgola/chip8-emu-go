@@ -418,6 +418,7 @@ func opCXNN(c *CPU, opcode uint16) error {
 func opDXYN(c *CPU, opcode uint16) error {
 	if c.Quirks.DisplayWait && c.WaitingForFrame {
 		c.PC -= 2
+		c.Stalled = true
 		return nil
 	}
 
@@ -542,11 +543,13 @@ func opFX0A(c *CPU, opcode uint16) error {
 			}
 		}
 		c.PC -= 2
+		c.Stalled = true
 		return nil
 	}
 
 	if c.Keys[c.pressedKey] {
 		c.PC -= 2
+		c.Stalled = true
 		return nil
 	}
 
